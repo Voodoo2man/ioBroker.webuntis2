@@ -1,9 +1,22 @@
 {
   "common": {
     "name": "webuntis2",
-    "version": "0.4.1",
+    "version": "0.4.2",
     "nogit": true,
     "news": {
+      "0.4.2": {
+        "en": "Retried transient absence refresh failures before warning and retained previous data after repeated failures.",
+        "de": "Wiederholter Abgleich vor der Warnung und Beibehaltung früherer Daten nach wiederholten Fehlern.",
+        "ru": "Повторил временные сбои при обновлении данных об отсутствии до предупреждения и сохранил предыдущие данные после повторных сбоев.",
+        "pt": "Tentei renovar a ausência transitória antes do aviso e reteve os dados anteriores após falhas repetidas.",
+        "nl": "Opnieuw geprobeerd, tijdelijke afwezigheid, vernieuwingsfouten vóór de waarschuwing en eerdere gegevens bewaard na herhaalde fouten.",
+        "fr": "Absence passagère, échec d'actualisation avant avertissement et conservation des données après des échecs répétés.",
+        "it": "Ha riprovato l'aggiornamento temporaneo prima dell'avviso e ha mantenuto i dati precedenti dopo ripetuti errori.",
+        "es": "Reintentó los errores transitorios de actualización antes del aviso y conservó los datos anteriores tras repetidos errores.",
+        "pl": "Ponownie próbowano błędów odświeżania przejściowego braku przed ostrzeżeniem i zachowało poprzednie dane po powtarzających się awariach.",
+        "uk": "Повторно спробували помилки оновлення перехідної відсутності перед попередженням та зберегли попередні дані після повторних збоїв.",
+        "zh-cn": "在警告之前重试了暂时缺勤刷新故障，并在多次失败后保留了先前的数据。"
+      },
       "0.4.1": {
         "en": "Reduced warnings for optional WebUntis permission failures and moved routine school-search logs to debug.",
         "de": "Warnungen für optionale WebUntis-Rechte reduziert und Schul-Suchprotokolle auf Debug umgestellt.",
@@ -81,19 +94,6 @@
         "pl": "Podniesiono minimalne wymagania Node.js, js-controller i administratora.\nDodano tłumaczenie ukraińskiego administratora.\nDodano wsparcie i strukturę wielu studentów.\nDodano nadchodzące egzaminy\nDodano przeczytane i nieprzeczytane wiadomości skrzynki odbiorczej\nDodano ręczny przycisk pełnego odświeżania\nUlepszone szczegóły harmonogramu\nUsunięto zduplikowane stany dat.",
         "uk": "Піднято мінімальні вимоги до Node.js, js-контролера та адміністратора.\nДодано український переклад Адміністратора.\nДодана підтримка та структура кількох студентів.\nДодані майбутні іспити\nДодані прочитані та непрочитані повідомлення в папці «Вхідні»\nДодана кнопка повного оновлення вручну\nПокращені деталі розкладу\nВилучено дублікати станів дат.",
         "zh-cn": "提高了 Node.js、js-controller 和 Admin 的最低要求。\n添加了乌克兰管理员翻译。\n增加了多学生支持和结构。\n增加了即将举行的考试\n添加了已读和未读的收件箱消息\n添加了手动完全刷新按钮\n改进了时刻表详情\n删除了重复的日期状态。"
-      },
-      "0.1.10": {
-        "en": "Improved configuration feedback, holiday names, and connection status; reduced routine login log messages; verified Node.js 26 compatibility; and migrated Dependabot auto-merging to the `pull_request` event.",
-        "de": "Verbessertes Feedback zur Konfiguration, Feiertagsnamen und Verbindungsstatus; weniger Login-Logs; Kompatibilität mit Node.js 26 geprüft; Dependabot Auto-Merging auf `pull_request` umgestellt.",
-        "ru": "Улучшены отзывы о конфигурации, праздничные названия и статус подключения; уменьшено количество регулярных сообщений в журнале входа; проверена совместимость с Node.js 26; автоматическое слияние Dependabot перенесено в событие `pull_request`.",
-        "pt": "Melhorou a configuração, nomes de feriados e status da conexão; reduziu mensagens de login rotineiras; confirmou a compatibilidade com Node.js 26; e migrou a fusão automática do Dependabot para o evento `pull_request`.",
-        "nl": "Verbeterde configuratiefeedback, vakantienamen en verbindingsstatus; minder routinematige inloglogberichten; geverifieerde compatibiliteit met Node.js 26; en gemigreerde automatische samenvoeging van Dependabot naar de gebeurtenis `pull_request`.",
-        "fr": "Feedback de configuration, noms de vacances et état de connexion améliorés ; réduction des messages de routine ; compatibilité Node.js 26 vérifiée ; migration de la fusion automatique de Dependabot vers l'événement « pull_request ».",
-        "it": "Feedback sulla configurazione, nomi delle ferie e stato della connessione migliorati, riduzione dei log di routine, compatibilità verificata con Node.js 26 e migrazione automatica di Dependabot all'evento pull_request.",
-        "es": "Se mejoraron los comentarios de configuración, los nombres festivos y el estado de la conexión; se redujeron los mensajes de registro de inicio de sesión rutinarios; se verificó la compatibilidad con Node.js 26 y se migró el Dependabot automáticamente al evento `pull_request`.",
-        "pl": "Poprawiono informacje zwrotne o konfiguracji, nazwy świąt i status połączenia; zmniejszenie rutynowych wiadomości dziennika logowania; zweryfikowana zgodność z Node.js 26; i migracja automatycznego scalania Dependabot do zdarzenia `pull_request`.",
-        "uk": "Покращено зворотний зв'язок конфігурації, назви свят та статус з'єднання; зменшено рутинні повідомлення журналу входу; перевірено сумісність з Node.js 26; та перенесено автоматичне злиття Dependabot до події `pull_request`.",
-        "zh-cn": "改进了配置反馈、假日名称和连接状态；减少了例行登录日志消息；验证了 Node.js 26 的兼容性；并将 Dependabot 自动合并迁移到了 `pull_request`事件。"
       }
     },
     "titleLang": {

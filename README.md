@@ -250,7 +250,7 @@ and include only relevant, non-sensitive log messages when asking for help.
 </a>
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.4.2 (2026-12-01)
 
 - (Voodoo2man) Retried transient absence refresh failures before warning and retained previous data after repeated failures.
 
@@ -274,11 +274,6 @@ and include only relevant, non-sensitive log messages when asking for help.
 
 - (Voodoo2man) Added support for Node.js 22.19 and newer while retaining Node.js 24 and 26 CI coverage.
 - (Voodoo2man) Resolved the reported `qs` and `minimatch` development-dependency alerts.
-
-### 0.2.1 (2026-10-28)
-
-- (Voodoo2man) Moved read and unread messages directly under inbox, renamed the unread count state to inbox.unread.count, and removed the redundant JSON state.
-- (Voodoo2man) Kept inbox refresh independent of timetable failures and replaced the local read toggle with a mark-as-unread button.
 
 For earlier releases, see [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 

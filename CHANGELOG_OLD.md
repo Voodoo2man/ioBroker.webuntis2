@@ -1,4 +1,9 @@
 # Changelog
+## 0.2.1 (2026-10-28)
+
+- (Voodoo2man) Moved read and unread messages directly under inbox, renamed the unread count state to inbox.unread.count, and removed the redundant JSON state.
+- (Voodoo2man) Kept inbox refresh independent of timetable failures and replaced the local read toggle with a mark-as-unread button.
+
 ## 0.2.0 (2026-10-25)
 
 - (Voodoo2man) Raised the minimum Node.js, js-controller, and Admin requirements.
