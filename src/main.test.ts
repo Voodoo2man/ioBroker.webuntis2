@@ -2838,6 +2838,59 @@ describe("homework and absence adapter states", () => {
 		expect(harness.values.get("students.kid_b.absences.json")).to.equal("[]");
 	});
 
+	it("retries transient absence failures and updates data after recovery", async () => {
+		const { harness, adapter } = setup();
+		adapter.knownStudentIdentities = [{ id: 42, name: "Kid A" }];
+		let attempts = 0;
+		adapter.webUntis.loadAbsences = async () => {
+			attempts++;
+			if (attempts === 1) {
+				throw new WebUntisError("SERVER_UNREACHABLE", "temporary network failure");
+			}
+			return {
+				absences: [
+					{
+						id: 7,
+						studentId: 42,
+						startDate: "2026-10-01",
+						endDate: "2026-10-01",
+						reason: "Recovered absence",
+						excuseStatus: "unknown",
+					},
+				],
+				absenceReasons: [],
+				excuseStatuses: [],
+				showAbsenceReasonChange: false,
+				showCreateAbsence: false,
+			};
+		};
+
+		await adapter.updateHomeworkAndAbsences();
+
+		expect(attempts).to.equal(2);
+		expect(harness.values.get("students.kid_a.absences.01.reason")).to.equal("Recovered absence");
+		expect(harness.warnings).to.be.empty;
+	});
+
+	it("warns once and preserves prior absence data after transient retries are exhausted", async () => {
+		const { harness, adapter } = setup();
+		adapter.knownStudentIdentities = [{ id: 42, name: "Kid A" }];
+		harness.values.set("students.kid_a.absences.json", '[{"reason":"previous reason"}]');
+		harness.values.set("students.kid_a.absences.01.reason", "previous reason");
+		let attempts = 0;
+		adapter.webUntis.loadAbsences = async () => {
+			attempts++;
+			throw new WebUntisError("TIMEOUT", "temporary timeout");
+		};
+
+		await adapter.updateHomeworkAndAbsences();
+
+		expect(attempts).to.equal(3);
+		expect(harness.values.get("students.kid_a.absences.json")).to.equal('[{"reason":"previous reason"}]');
+		expect(harness.values.get("students.kid_a.absences.01.reason")).to.equal("previous reason");
+		expect(harness.warnings).to.deep.equal(["WebUntis absences refresh failed: TIMEOUT; previous data was kept"]);
+	});
+
 	it("preserves prior data on failed requests and removes stale records after successful empty responses", async () => {
 		const { harness, adapter } = setup();
 		harness.values.set("students.kid_a.homework.count", 1);
@@ -3050,11 +3103,13 @@ describe("central credential adapter integration", () => {
 		harness.values.set("students.ada.homework.count", 3);
 		harness.values.set("students.ada.absences.json", '[{"reason":"kept"}]');
 		harness.values.set("students.ada.absences.01.reason", "kept");
+		let absenceAttempts = 0;
 		Object.assign((harness.adapter as { webUntis: object }).webUntis, {
 			loadHomework: async () => {
 				throw new WebUntisError("FORBIDDEN", "forbidden");
 			},
 			loadAbsences: async () => {
+				absenceAttempts++;
 				throw new WebUntisError("FORBIDDEN", "forbidden");
 			},
 		});
@@ -3067,6 +3122,7 @@ describe("central credential adapter integration", () => {
 		expect(harness.values.get("students.ada.homework.count")).to.equal(3);
 		expect(harness.values.get("students.ada.absences.json")).to.equal('[{"reason":"kept"}]');
 		expect(harness.values.get("students.ada.absences.01.reason")).to.equal("kept");
+		expect(absenceAttempts).to.equal(1);
 	});
 
 	it("still warns for non-forbidden optional refresh failures", async () => {

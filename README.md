@@ -250,6 +250,10 @@ and include only relevant, non-sensitive log messages when asking for help.
 </a>
 
 ## Changelog
+### **WORK IN PROGRESS**
+
+- (Voodoo2man) Retried transient absence refresh failures before warning and retained previous data after repeated failures.
+
 ### 0.4.1 (2026-11-28)
 
 - (Voodoo2man) Reduced warnings for optional WebUntis permission failures and moved routine school-search logs to debug.
