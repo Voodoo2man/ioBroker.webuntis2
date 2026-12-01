@@ -48,7 +48,7 @@ import type {
 	SchoolSearchResult,
 } from "./lib/webuntis/WebUntisTypes";
 
-const EXAMS_MAX_ATTEMPTS = 3;
+const TRANSIENT_REQUEST_MAX_ATTEMPTS = 3;
 const MAX_VERIFIED_SCHOOL_SELECTIONS = 200;
 const TIMETABLE_GROUPS = ["today", "tomorrow", "week"] as const;
 type AdapterStateDefinition = {
@@ -1885,8 +1885,7 @@ class WebuntisNext extends utils.Adapter {
 			try {
 				const channelId = channelIds.get(student.id)!;
 				const root = `students.${channelId}.absences`;
-				const absenceResponse = await this.webUntis.loadAbsences(
-					await this.getConnectionConfig(),
+				const absenceResponse = await this.loadAbsencesWithRetry(
 					student.id,
 					startDate,
 					endDate,
@@ -1982,21 +1981,56 @@ class WebuntisNext extends utils.Adapter {
 	}
 
 	private async loadUpcomingExamsWithRetry(now: Date): Promise<UpcomingExam[]> {
-		for (let attempt = 1; attempt <= EXAMS_MAX_ATTEMPTS; attempt++) {
+		for (let attempt = 1; attempt <= TRANSIENT_REQUEST_MAX_ATTEMPTS; attempt++) {
 			this.ensureActive();
 			try {
 				return await this.webUntis.loadUpcomingExams(await this.getConnectionConfig(), now);
 			} catch (error) {
 				const transient =
 					error instanceof WebUntisError && (error.code === "SERVER_UNREACHABLE" || error.code === "TIMEOUT");
-				if (!transient || attempt === EXAMS_MAX_ATTEMPTS) {
+				if (!transient || attempt === TRANSIENT_REQUEST_MAX_ATTEMPTS) {
 					throw error;
 				}
-				this.log.debug(`WebUntis exams request attempt ${attempt}/${EXAMS_MAX_ATTEMPTS} failed; retrying`);
+				this.log.debug(
+					`WebUntis exams request attempt ${attempt}/${TRANSIENT_REQUEST_MAX_ATTEMPTS} failed; retrying`,
+				);
 				await this.delay(attempt * 250);
 			}
 		}
 		throw new Error("WebUntis exams retry loop ended unexpectedly");
+	}
+
+	private async loadAbsencesWithRetry(
+		studentId: number,
+		startDate: number,
+		endDate: number,
+		schoolYear: Awaited<ReturnType<WebUntisService["loadCurrentSchoolYear"]>>,
+		studentIds: number[],
+	): Promise<Awaited<ReturnType<WebUntisService["loadAbsences"]>>> {
+		for (let attempt = 1; attempt <= TRANSIENT_REQUEST_MAX_ATTEMPTS; attempt++) {
+			this.ensureActive();
+			try {
+				return await this.webUntis.loadAbsences(
+					await this.getConnectionConfig(),
+					studentId,
+					startDate,
+					endDate,
+					schoolYear,
+					studentIds,
+				);
+			} catch (error) {
+				const transient =
+					error instanceof WebUntisError && (error.code === "SERVER_UNREACHABLE" || error.code === "TIMEOUT");
+				if (!transient || attempt === TRANSIENT_REQUEST_MAX_ATTEMPTS) {
+					throw error;
+				}
+				this.log.debug(
+					`WebUntis absences request attempt ${attempt}/${TRANSIENT_REQUEST_MAX_ATTEMPTS} failed for student ${studentId}; retrying`,
+				);
+				await this.delay(attempt * 250);
+			}
+		}
+		throw new Error("WebUntis absences retry loop ended unexpectedly");
 	}
 
 	private async ensureStudentsRoot(): Promise<void> {
