@@ -9,12 +9,20 @@
         "schoolHelp": {
           "type": "staticText",
           "text": "schoolCardHelp",
-          "sm": 12
+          "xs": 12,
+          "sm": 12,
+          "md": 12,
+          "lg": 12,
+          "xl": 12
         },
         "schoolQuery": {
           "type": "text",
           "label": "schoolSearch",
-          "sm": 6
+          "xs": 12,
+          "sm": 6,
+          "md": 6,
+          "lg": 6,
+          "xl": 6
         },
         "schoolSelection": {
           "type": "selectSendTo",
@@ -24,19 +32,31 @@
           "alsoDependsOn": ["schoolQuery"],
           "manual": false,
           "noTranslation": true,
-          "sm": 6
+          "xs": 12,
+          "sm": 6,
+          "md": 6,
+          "lg": 6,
+          "xl": 6
         },
         "credentialHelp": {
           "type": "staticText",
           "text": "credentialHelp",
-          "sm": 12
+          "xs": 12,
+          "sm": 12,
+          "md": 12,
+          "lg": 12,
+          "xl": 12
         },
         "credentialId": {
           "type": "credential",
           "label": "credentialSelect",
           "credentialType": "custom",
           "disableCreation": false,
-          "sm": 6
+          "xs": 12,
+          "sm": 6,
+          "md": 6,
+          "lg": 6,
+          "xl": 6
         },
         "testConnection": {
           "type": "sendTo",
@@ -75,7 +95,11 @@
           "showProcess": true,
           "icon": "auth",
           "timeout": 30000,
-          "sm": 12
+          "xs": 12,
+          "sm": 12,
+          "md": 12,
+          "lg": 12,
+          "xl": 12
         }
       }
     },
@@ -86,7 +110,11 @@
         "refreshIntervalsHelp": {
           "type": "staticText",
           "text": "refreshIntervalsCardHelp",
-          "sm": 12
+          "xs": 12,
+          "sm": 12,
+          "md": 12,
+          "lg": 12,
+          "xl": 12
         },
         "timetableRefreshIntervalMinutes": {
           "type": "number",
@@ -94,14 +122,22 @@
           "min": 5,
           "max": 8640,
           "step": 1,
-          "sm": 6
+          "xs": 12,
+          "sm": 6,
+          "md": 6,
+          "lg": 6,
+          "xl": 6
         },
         "currentNextRefreshIntervalMinutes": {
           "type": "number",
           "label": "currentNextRefreshInterval",
           "min": 1,
           "step": 1,
-          "sm": 6
+          "xs": 12,
+          "sm": 6,
+          "md": 6,
+          "lg": 6,
+          "xl": 6
         }
       }
     }
