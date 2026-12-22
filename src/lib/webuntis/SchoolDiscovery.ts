@@ -17,6 +17,38 @@ function asString(value: unknown, field: string): string {
 	return value;
 }
 
+/** Validate WebUntis server addresses before saving or constructing a credential-bearing request. */
+export function validateWebUntisServer(server: string): URL {
+	try {
+		const url = new URL(server);
+		if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
+			throw new Error("Invalid server address");
+		}
+		return url;
+	} catch {
+		throw new WebUntisError(
+			"INVALID_CONFIG",
+			"WebUntis requires a valid HTTPS server address without embedded credentials",
+		);
+	}
+}
+
+/** Upgrade a legacy school-directory URL to HTTPS without weakening authenticated request validation. */
+export function normalizeDiscoveredWebUntisServer(server: string): string {
+	try {
+		const url = new URL(server);
+		if (url.protocol === "http:" && url.hostname && !url.username && !url.password) {
+			url.protocol = "https:";
+			validateWebUntisServer(url.href);
+			return url.href;
+		}
+	} catch {
+		// Use the same safe error message as the strict connection validator.
+	}
+	validateWebUntisServer(server);
+	return server;
+}
+
 function mapSchool(value: unknown): SchoolSearchResult {
 	if (!isRecord(value)) {
 		throw new WebUntisError("INVALID_RESPONSE", "Invalid school search result");
@@ -24,13 +56,16 @@ function mapSchool(value: unknown): SchoolSearchResult {
 	if (typeof value.schoolId !== "number") {
 		throw new WebUntisError("INVALID_RESPONSE", "Missing school field: schoolId");
 	}
+	const serverUrl = asString(value.serverUrl, "serverUrl");
+	// The encoded selection must retain its originally advertised URL for stable matching.
+	normalizeDiscoveredWebUntisServer(serverUrl);
 	return {
 		displayName: asString(value.displayName, "displayName"),
 		address: asString(value.address, "address"),
 		loginName: asString(value.loginName, "loginName"),
 		schoolId: value.schoolId,
 		server: asString(value.server, "server"),
-		serverUrl: asString(value.serverUrl, "serverUrl"),
+		serverUrl,
 		mobileServiceUrl: value.mobileServiceUrl === null ? null : asString(value.mobileServiceUrl, "mobileServiceUrl"),
 	};
 }
@@ -71,6 +106,7 @@ export async function searchSchools(
 	try {
 		const response = await fetchImpl(SEARCH_URL, {
 			method: "POST",
+			redirect: "manual",
 			headers: { "content-type": "application/json", accept: "application/json" },
 			body: JSON.stringify({
 				id: Date.now().toString(),
@@ -82,6 +118,10 @@ export async function searchSchools(
 				? AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), abortSignal])
 				: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
+		if (response.redirected || (response.status >= 300 && response.status < 400)) {
+			await response.body?.cancel().catch(() => undefined);
+			throw new WebUntisError("REDIRECTED", "WebUntis redirected the school search request");
+		}
 		if (!response.ok) {
 			throw new WebUntisError("SERVER_UNREACHABLE", `School search HTTP ${response.status}`);
 		}
@@ -92,7 +132,20 @@ export async function searchSchools(
 		if (!isRecord(payload) || !isSchoolSearchResponse(payload.result)) {
 			throw new WebUntisError("INVALID_RESPONSE", "Invalid school search response");
 		}
-		return payload.result.schools.map(mapSchool);
+		const schools = payload.result.schools.flatMap(school => {
+			try {
+				return [mapSchool(school)];
+			} catch (error) {
+				if (error instanceof WebUntisError) {
+					return [];
+				}
+				throw error;
+			}
+		});
+		if (payload.result.schools.length > 0 && schools.length === 0) {
+			throw new WebUntisError("INVALID_RESPONSE", "No valid school search results");
+		}
+		return schools;
 	} catch (error) {
 		if (error instanceof WebUntisError) {
 			throw error;
@@ -143,7 +196,7 @@ export function rankSchoolResults(results: SchoolSearchResult[], query: string):
  */
 export function schoolResultToConfig(school: SchoolSearchResult): WebUntisSchoolConfig {
 	return {
-		server: school.serverUrl,
+		server: normalizeDiscoveredWebUntisServer(school.serverUrl),
 		schoolName: school.loginName,
 		schoolDisplayName: school.displayName,
 		schoolAddress: school.address,

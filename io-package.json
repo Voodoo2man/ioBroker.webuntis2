@@ -148,6 +148,9 @@
     "type": "date-and-time",
     "compact": true,
     "messagebox": true,
+    "supportedMessages": {
+      "health": true
+    },
     "connectionType": "cloud",
     "dataSource": "poll",
     "adminUI": {

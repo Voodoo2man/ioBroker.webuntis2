@@ -24,6 +24,15 @@ import type {
 
 const MASTERDATA_TTL_MS = 6 * 60 * 60 * 1000;
 const MASTERDATA_RETRY_MS = 30 * 60 * 1000;
+const LOGIN_REJECTION_COOLDOWN_MS = 5 * 60 * 1000;
+
+type LoginRejectionCode = "INVALID_CREDENTIALS" | "USER_BLOCKED";
+interface LoginRejection {
+	code: LoginRejectionCode;
+	firstRejectedAt: number;
+	lastRejectedAt: number;
+	consecutive: number;
+}
 
 interface MasterDataCache {
 	key: string;
@@ -74,6 +83,8 @@ export class WebUntisService {
 	private sessionClient?: WebUntisClient;
 	private session?: WebUntisSession;
 	private sessionKey?: string;
+	private activeCredentialKey?: string;
+	private loginRejection?: LoginRejection;
 	private sessionGeneration = 0;
 	private sessionAbortController?: AbortController;
 	private sessionLoading?: { key: string; promise: Promise<{ client: WebUntisClient; session: WebUntisSession }> };
@@ -374,13 +385,25 @@ export class WebUntisService {
 	}
 
 	private configKey(config: WebUntisConnectionConfig): string {
-		return [config.server, config.schoolName, config.username, config.password].join("\u0000");
+		return JSON.stringify([config.server, config.schoolName, config.username, config.password]);
 	}
 
 	private async getSession(
 		config: WebUntisConnectionConfig,
 	): Promise<{ client: WebUntisClient; session: WebUntisSession }> {
 		const key = this.configKey(config);
+		if (this.activeCredentialKey !== key) {
+			if (this.activeCredentialKey !== undefined) {
+				this.clearSession();
+			}
+			this.activeCredentialKey = key;
+		}
+		if (this.loginRejection && Date.now() - this.loginRejection.lastRejectedAt < LOGIN_REJECTION_COOLDOWN_MS) {
+			throw new WebUntisError(
+				this.loginRejection.code,
+				"WebUntis login rejected; automatic retries are temporarily paused",
+			);
+		}
 		if (this.sessionClient && this.session && this.sessionKey === key) {
 			return { client: this.sessionClient, session: this.session };
 		}
@@ -407,12 +430,35 @@ export class WebUntisService {
 				) {
 					throw new WebUntisError("CREDENTIAL_CHANGED", "The WebUntis login was superseded");
 				}
+				this.loginRejection = undefined;
 				this.sessionClient = client;
 				this.session = session;
 				this.sessionKey = key;
 				return { client, session };
 			})
 			.catch(error => {
+				if (
+					generation === this.sessionGeneration &&
+					this.activeCredentialKey === key &&
+					!sessionAbortController.signal.aborted &&
+					!this.abortController.signal.aborted
+				) {
+					if (
+						error instanceof WebUntisError &&
+						(error.code === "INVALID_CREDENTIALS" || error.code === "USER_BLOCKED")
+					) {
+						const now = Date.now();
+						const previous = this.loginRejection;
+						this.loginRejection = {
+							code: error.code,
+							firstRejectedAt: previous?.code === error.code ? previous.firstRejectedAt : now,
+							lastRejectedAt: now,
+							consecutive: previous?.code === error.code ? previous.consecutive + 1 : 1,
+						};
+					} else {
+						this.loginRejection = undefined;
+					}
+				}
 				if (this.sessionAbortController === sessionAbortController) {
 					this.sessionAbortController = undefined;
 				}
@@ -542,12 +588,19 @@ export class WebUntisService {
 		}
 	}
 
+	/** Reports only genuine provider rejections of the active saved-session credentials. */
+	public getLastLoginRejection(): LoginRejection | undefined {
+		return this.loginRejection ? { ...this.loginRejection } : undefined;
+	}
+
 	public clearSession(): void {
 		for (const abortController of this.connectionTestAbortControllers) {
 			abortController.abort();
 		}
 		this.connectionTestAbortControllers.clear();
 		this.sessionGeneration++;
+		this.activeCredentialKey = undefined;
+		this.loginRejection = undefined;
 		this.sessionAbortController?.abort();
 		this.sessionAbortController = undefined;
 		this.sessionClient = undefined;
