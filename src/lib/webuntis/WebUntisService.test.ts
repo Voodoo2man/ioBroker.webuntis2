@@ -37,7 +37,7 @@ function fetchFor(calls: string[], failingMasterdata = false): typeof fetch {
 }
 
 describe("WebUntis transport and login rejection safety", () => {
-	it("rejects insecure or credential-bearing configured and discovered server addresses before fetching", async () => {
+	it("rejects insecure configured servers and unsafe discovered addresses before fetching", async () => {
 		let requests = 0;
 		const fetchMock: typeof fetch = async () => {
 			requests++;
@@ -53,17 +53,71 @@ describe("WebUntis transport and login rejection safety", () => {
 			mobileServiceUrl: null,
 		};
 		expect(schoolResultToConfig(school).server).to.equal(school.serverUrl);
-		for (const server of ["http://example.invalid", "https://fake-user:fake-secret@example.invalid", "not a URL"]) {
+		for (const server of [
+			"http://example.invalid",
+			"https://fake-user:fake-secret@example.invalid",
+			"ftp://example.invalid",
+			"not a URL",
+		]) {
 			const service = new WebUntisService(undefined, undefined, undefined, fetchMock);
 			expect(() => new WebUntisClient({ ...config, server }, fetchMock)).to.throw("valid HTTPS server address");
 			expect(await service.testConnection({ ...config, server })).to.deep.equal({
 				ok: false,
 				code: "INVALID_CONFIG",
 			});
-			expect(decodeSchoolSelection(encodeSchoolSelection({ ...school, serverUrl: server }))).to.equal(undefined);
-			expect(() => schoolResultToConfig({ ...school, serverUrl: server })).to.throw("valid HTTPS server address");
+			if (server !== "http://example.invalid") {
+				expect(decodeSchoolSelection(encodeSchoolSelection({ ...school, serverUrl: server }))).to.equal(
+					undefined,
+				);
+				expect(() => schoolResultToConfig({ ...school, serverUrl: server })).to.throw(
+					"valid HTTPS server address",
+				);
+			}
 		}
 		expect(requests).to.equal(0);
+	});
+
+	it("preserves legacy directory selection values, upgrades to HTTPS for login and keeps valid results in a mixed response", async () => {
+		const school = {
+			displayName: "Example",
+			address: "Example",
+			loginName: "example",
+			schoolId: 1,
+			server: "example.invalid",
+			serverUrl: "http://example.invalid/WebUntis/?school=example",
+			mobileServiceUrl: null,
+		};
+		const httpsSchool = {
+			...school,
+			displayName: "Other School",
+			schoolId: 2,
+			serverUrl: "https://other.invalid/WebUntis/?school=example",
+		};
+		const unsafe = [
+			null,
+			{},
+			{ ...school, serverUrl: "ftp://example.invalid" },
+			{ ...school, serverUrl: "http://user:password@example.invalid" },
+			{ ...school, serverUrl: "https://user:password@example.invalid" },
+			{ ...school, serverUrl: "malformed" },
+		];
+		const results = await searchSchools("Example", async () =>
+			json({ result: { size: 8, schools: [...unsafe.slice(0, 3), school, ...unsafe.slice(3), httpsSchool] } }),
+		);
+		expect(results).to.deep.equal([school, httpsSchool]);
+		const encoded = encodeSchoolSelection(school);
+		expect(encodeSchoolSelection(results[0])).to.equal(encoded);
+		expect(decodeSchoolSelection(encoded)).to.deep.equal(school);
+		const selected = schoolResultToConfig(results[0]);
+		expect(selected.server).to.equal("https://example.invalid/WebUntis/?school=example");
+		expect(schoolResultToConfig(results[1]).server).to.equal(httpsSchool.serverUrl);
+		const requests: string[] = [];
+		const client = new WebUntisClient(selected, async input => {
+			requests.push(String(input));
+			return json({ result: { sessionId: "synthetic", personType: 5, personId: 1, klasseId: 2 } });
+		});
+		await client.authenticate("fake-user", "fake-password");
+		expect(requests).to.deep.equal(["https://example.invalid/WebUntis/jsonrpc.do?school=example"]);
 	});
 
 	it("does not follow login, authenticated or discovery redirects", async () => {

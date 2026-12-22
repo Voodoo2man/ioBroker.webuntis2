@@ -4250,6 +4250,75 @@ describe("central credential adapter integration", () => {
 		expect(JSON.stringify(harness.messageReplies)).not.to.include("central-secret");
 	});
 
+	it("preserves the exact stored selection label even when school discovery fails", async () => {
+		const harness = makeAdapterHarness(async () => []);
+		const savedSchool = { ...school, serverUrl: "http://example.webuntis.com/WebUntis/?school=Example" };
+		const saved = encodeSchoolSelection(savedSchool);
+		Object.assign((harness.adapter as { config: Record<string, unknown> }).config, { schoolSelection: saved });
+		Object.assign((harness.adapter as { webUntis: object }).webUntis, {
+			searchSchools: async () => {
+				throw new WebUntisError("SERVER_UNREACHABLE", "Search temporarily unavailable");
+			},
+		});
+		await harness.methods.onMessage({
+			_id: 8,
+			command: "searchSchools",
+			from: "system.adapter.admin.0",
+			callback: { id: 2, ack: false, time: Date.now(), message: {} },
+			message: { query: "Example" },
+		});
+		expect(harness.messageReplies[0].payload).to.deep.equal([
+			{
+				label: school.displayName,
+				value: saved,
+				description: "Example city · Example",
+				noTranslation: true,
+			},
+		]);
+		expect(await harness.methods.getConnectionConfig()).to.include({
+			server: "https://example.webuntis.com/WebUntis/?school=Example",
+		});
+		await harness.methods.onMessage({
+			_id: 9,
+			command: "searchSchools",
+			from: "system.adapter.other.0",
+			callback: { id: 3, ack: false, time: Date.now(), message: {} },
+			message: { query: "Example" },
+		});
+		expect(harness.messageReplies[1].payload).to.deep.equal([]);
+	});
+
+	it("keeps a previously verified Admin draft selectable after the query changes", async () => {
+		const harness = makeAdapterHarness(async () => []);
+		let available = true;
+		Object.assign((harness.adapter as { webUntis: object }).webUntis, {
+			searchSchools: async () => (available ? [school] : []),
+		});
+		const message = {
+			_id: 8,
+			command: "searchSchools",
+			from: "system.user.admin",
+			callback: { id: 2, ack: false, time: Date.now(), message: {} },
+			message: { query: "Example" },
+		} as ioBroker.Message;
+		await harness.methods.onMessage(message);
+		const first = harness.messageReplies[0].payload as Array<{ label: string; value: string }>;
+		available = false;
+		await harness.methods.onMessage({
+			...message,
+			message: { query: "different", schoolSelection: first[0].value },
+		});
+		expect(harness.messageReplies[1].payload).to.deep.equal(first);
+		await harness.methods.onMessage({
+			...message,
+			message: {
+				query: "different",
+				schoolSelection: encodeSchoolSelection({ ...school, serverUrl: "https://unverified.invalid" }),
+			},
+		});
+		expect(harness.messageReplies[2].payload).to.deep.equal([]);
+	});
+
 	it("returns native school-search options with the complete selection encoded", async () => {
 		const harness = makeAdapterHarness(async () => []);
 		Object.assign((harness.adapter as { webUntis: object }).webUntis, {

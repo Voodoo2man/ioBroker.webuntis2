@@ -28,7 +28,7 @@
           "type": "selectSendTo",
           "label": "selectedSchool",
           "command": "searchSchools",
-          "jsonData": "{\"query\":\"${data.schoolQuery}\"}",
+          "jsonData": "{\"query\":\"${data.schoolQuery}\",\"schoolSelection\":\"${data.schoolSelection}\"}",
           "alsoDependsOn": ["schoolQuery"],
           "manual": false,
           "noTranslation": true,

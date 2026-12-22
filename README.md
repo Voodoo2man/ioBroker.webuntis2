@@ -48,7 +48,7 @@ adapter verifies the saved settings at startup and clears the legacy fields
 through the instance configuration API. If that update fails, it retains them
 as a fallback.
 The adapter stores the selected school and central credential ID. No server
-address needs to be entered manually when it is provided by the school search. Only HTTPS school endpoints are accepted. If an older installation has an HTTP school URL, select the school again or correct the saved address to HTTPS before reconnecting.
+address needs to be entered manually when it is provided by the school search. Credentials are sent only to HTTPS endpoints. Older HTTP school-directory entries and saved selections remain selectable; their address is upgraded to HTTPS locally before authentication. The selected school's label remains available in Admin if the directory search is temporarily unavailable.
 
 ## Admin configuration interface
 

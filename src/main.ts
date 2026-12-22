@@ -22,6 +22,7 @@ import { deriveCurrentNextLesson, type CurrentNextLessonSummary } from "./lib/we
 import {
 	decodeSchoolSelection,
 	encodeSchoolSelection,
+	normalizeDiscoveredWebUntisServer,
 	rankSchoolResults,
 	schoolResultToConfig,
 } from "./lib/webuntis/SchoolDiscovery";
@@ -1076,7 +1077,11 @@ class WebuntisNext extends utils.Adapter {
 			return schoolResultToConfig(selectedSchool);
 		}
 		return {
-			server: this.config.server,
+			// Older installations may store the directory's HTTP address separately.
+			// Upgrade the URL locally before authentication; never send credentials over HTTP.
+			server: /^http:/i.test(this.config.server ?? "")
+				? normalizeDiscoveredWebUntisServer(this.config.server)
+				: this.config.server,
 			schoolName: this.config.schoolName,
 			schoolDisplayName: this.config.schoolDisplayName,
 			schoolAddress: this.config.schoolAddress,
@@ -3223,6 +3228,43 @@ class WebuntisNext extends utils.Adapter {
 		return selection;
 	}
 
+	private schoolSearchOptions(
+		results: SchoolSearchResult[],
+		message: ioBroker.Message,
+	): Array<{ label: string; value: string; description: string; noTranslation: true }> {
+		const option = (
+			school: SchoolSearchResult,
+			value: string,
+		): { label: string; value: string; description: string; noTranslation: true } => ({
+			label: school.displayName,
+			value,
+			description: [school.address, school.loginName].filter(Boolean).join(" · "),
+			noTranslation: true as const,
+		});
+		const options = results.map(school => option(school, this.rememberVerifiedSchoolSelection(school)));
+		// A selectSendTo control shows the raw stored value if there is no matching option.
+		// Keep its exact persisted identity and label even if the directory is offline or returns other hits.
+		if (!/^system\.adapter\.admin\.\d+$/.test(message.from) && message.from !== "system.user.admin") {
+			return options;
+		}
+		const selection = this.config.schoolSelection;
+		const saved = decodeSchoolSelection(selection);
+		if (saved && !options.some(item => item.value === selection)) {
+			options.push(option(saved, selection));
+		}
+		const payload = message.message;
+		const draft =
+			payload && typeof payload === "object" ? (payload as Record<string, unknown>).schoolSelection : undefined;
+		if (typeof draft === "string" && !options.some(item => item.value === draft)) {
+			// A draft may be retained only if it was previously returned by our own directory lookup.
+			const verified = this.verifiedSchoolSelections.get(draft);
+			if (verified) {
+				options.push(option(verified, draft));
+			}
+		}
+		return options;
+	}
+
 	private getHealthFindings(): Array<{
 		check: "loginRejected";
 		severity: "error";
@@ -3281,17 +3323,7 @@ class WebuntisNext extends utils.Adapter {
 					return;
 				}
 				this.log.debug(`School search returned ${results.length} results`);
-				this.sendTo(
-					obj.from,
-					obj.command,
-					results.map(school => ({
-						label: school.displayName,
-						value: this.rememberVerifiedSchoolSelection(school),
-						description: [school.address, school.loginName].filter(Boolean).join(" · "),
-						noTranslation: true,
-					})),
-					obj.callback,
-				);
+				this.sendTo(obj.from, obj.command, this.schoolSearchOptions(results, obj), obj.callback);
 				return;
 			}
 			if (obj.command === "testConnection") {
@@ -3410,7 +3442,8 @@ class WebuntisNext extends utils.Adapter {
 			}
 			const code = error instanceof WebUntisError ? error.code : "UNEXPECTED_RESPONSE";
 			this.log.warn(`WebUntis request failed: ${code}`);
-			const payload = obj.command === "searchSchools" ? [] : { ok: false, code, error: code };
+			const payload =
+				obj.command === "searchSchools" ? this.schoolSearchOptions([], obj) : { ok: false, code, error: code };
 			this.sendTo(obj.from, obj.command, payload, obj.callback);
 		}
 	}
