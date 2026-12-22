@@ -1,4 +1,9 @@
 # Changelog
+## 0.2.2 (2026-11-02)
+
+- (Voodoo2man) Added support for Node.js 22.19 and newer while retaining Node.js 24 and 26 CI coverage.
+- (Voodoo2man) Resolved the reported `qs` and `minimatch` development-dependency alerts.
+
 ## 0.2.1 (2026-10-28)
 
 - (Voodoo2man) Moved read and unread messages directly under inbox, renamed the unread count state to inbox.unread.count, and removed the redundant JSON state.

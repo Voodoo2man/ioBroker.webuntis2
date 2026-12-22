@@ -254,7 +254,7 @@ and include only relevant, non-sensitive log messages when asking for help.
 </a>
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.5.0 (2026-12-22)
 
 - (Voodoo2man) Added responsive layouts to all WebUntis admin configuration fields.
 - (Voodoo2man) Prevented duplicated or stale inbox commands from affecting unrelated messages and kept unsaved connection tests separate from the active connection state.
@@ -280,11 +280,6 @@ and include only relevant, non-sensitive log messages when asking for help.
 - (Voodoo2man) Added messages of the day
 - (Voodoo2man) Added homework data
 - (Voodoo2man) Added absence records
-
-### 0.2.2 (2026-11-02)
-
-- (Voodoo2man) Added support for Node.js 22.19 and newer while retaining Node.js 24 and 26 CI coverage.
-- (Voodoo2man) Resolved the reported `qs` and `minimatch` development-dependency alerts.
 
 For earlier releases, see [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 
