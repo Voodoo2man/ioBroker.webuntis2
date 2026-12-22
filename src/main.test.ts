@@ -200,6 +200,7 @@ function makeAdapterHarness(
 		},
 		webUntis: {
 			clearSession: () => undefined,
+			getLastLoginRejection: () => undefined,
 			shutdown: () => undefined,
 			searchSchools: async () => [],
 			loadTimetable: async () => ({
@@ -1552,6 +1553,116 @@ describe("upcoming exams adapter states", () => {
 		expect(harness.values.get("inbox.read.01.id")).to.equal(101);
 		expect(harness.values.get("inbox.read.02.id")).to.equal(102);
 		expect(harness.values.get("inbox.unread.count")).to.equal(0);
+	});
+
+	it("does not create phantom messages for duplicate or stale markRead commands", async () => {
+		const harness = makeAdapterHarness(async () => [], [], [], false, true);
+		const message = {
+			id: 101,
+			readInWebUntis: false,
+			dateTime: "2026-10-24T10:00:00",
+			sender: "Teacher",
+			subject: "One message",
+			content: "Only one",
+			contentIsPreview: false,
+			hasAttachments: false,
+		};
+		await harness.methods.writeUnreadMessages([message] as never[]);
+		const command = { val: true, ack: false } as ioBroker.State;
+		await Promise.all([
+			harness.methods.onStateChange("inbox.unread.01.markRead", command),
+			harness.methods.onStateChange("inbox.unread.01.markRead", command),
+		]);
+		await harness.methods.onStateChange("inbox.unread.99.markRead", command);
+		expect(harness.values.get("inbox.read.count")).to.equal(1);
+		expect(harness.values.get("inbox.read.01.id")).to.equal(101);
+		expect(harness.values.get("inbox.read.02.id")).to.equal(undefined);
+		expect(harness.objects["inbox.unread.99"]).to.equal(undefined);
+	});
+
+	it("does not move the message occupying a slot which changed while a command was queued", async () => {
+		const harness = makeAdapterHarness(async () => [], [], [], false, true);
+		const message = {
+			id: 101,
+			readInWebUntis: false,
+			dateTime: "2026-10-24T10:00:00",
+			sender: "Teacher",
+			subject: "First",
+			content: "",
+			contentIsPreview: false,
+			hasAttachments: false,
+		};
+		await harness.methods.writeUnreadMessages([message] as never[]);
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>(resolve => {
+			release = resolve;
+		});
+		Object.assign(harness.adapter, { inboxMutationQueue: gate });
+		const action = harness.methods.onStateChange("inbox.unread.01.markRead", {
+			val: true,
+			ack: false,
+		} as ioBroker.State);
+		await Promise.resolve();
+		await Promise.resolve();
+		harness.values.set("inbox.unread.01.id", 102);
+		release();
+		await action;
+		expect(harness.values.get("inbox.unread.01.id")).to.equal(102);
+		expect(harness.values.get("inbox.read.count")).to.equal(0);
+	});
+
+	it("rejects a delayed click after the slot identity changed", async () => {
+		const harness = makeAdapterHarness(async () => [], [], [], false, true);
+		const message = {
+			id: 102,
+			readInWebUntis: false,
+			dateTime: "2026-10-24T10:00:00",
+			sender: "Teacher",
+			subject: "New message",
+			content: "",
+			contentIsPreview: false,
+			hasAttachments: false,
+		};
+		await harness.methods.writeUnreadMessages([message] as never[]);
+		const current = (harness.adapter as { getStateAsync: (id: string) => Promise<ioBroker.State | null> })
+			.getStateAsync;
+		Object.assign(harness.adapter, {
+			getStateAsync: async (id: string) => {
+				const state = await current(id);
+				return id === "inbox.unread.01.id" && state ? { ...state, lc: 200, ts: 200 } : state;
+			},
+		});
+		await harness.methods.onStateChange("inbox.unread.01.markRead", {
+			val: true,
+			ack: false,
+			ts: 100,
+		} as ioBroker.State);
+		expect(harness.values.get("inbox.unread.01.id")).to.equal(102);
+		expect(harness.values.get("inbox.read.count")).to.equal(0);
+	});
+
+	it("does not recreate a removed markAsUnread action after a duplicate click", async () => {
+		const harness = makeAdapterHarness(async () => [], [], [], false, true);
+		const message = {
+			id: 101,
+			readInWebUntis: false,
+			dateTime: "2026-10-24T10:00:00",
+			sender: "Teacher",
+			subject: "One",
+			content: "",
+			contentIsPreview: false,
+			hasAttachments: false,
+		};
+		await harness.methods.writeUnreadMessages([message] as never[]);
+		const command = { val: true, ack: false } as ioBroker.State;
+		await harness.methods.onStateChange("inbox.unread.01.markRead", command);
+		await Promise.all([
+			harness.methods.onStateChange("inbox.read.01.markAsUnread", command),
+			harness.methods.onStateChange("inbox.read.01.markAsUnread", command),
+		]);
+		expect(harness.values.get("inbox.unread.count")).to.equal(1);
+		expect(harness.values.get("inbox.read.count")).to.equal(0);
+		expect(harness.values.get("inbox.read.01.markAsUnread")).to.equal(undefined);
 	});
 
 	it("updates generated message slot names and native IDs when the slot changes identity", async () => {
@@ -2982,6 +3093,46 @@ describe("WebUntis connection configuration", () => {
 	});
 });
 
+describe("Admin System Health", () => {
+	it("reports only a sustained real login rejection and clears it after authentication", async () => {
+		const harness = makeAdapterHarness(async () => []);
+		let observation:
+			| {
+					code: "INVALID_CREDENTIALS" | "USER_BLOCKED";
+					firstRejectedAt: number;
+					lastRejectedAt: number;
+					consecutive: number;
+			  }
+			| undefined;
+		Object.assign((harness.adapter as { webUntis: object }).webUntis, {
+			getLastLoginRejection: () => observation,
+		});
+		const msg = {
+			command: "getHealth",
+			from: "system.adapter.admin.0",
+			callback: { id: 1, ack: false, time: Date.now(), message: {} },
+			message: {},
+		} as ioBroker.Message;
+		await harness.methods.onMessage(msg);
+		expect(harness.messageReplies.at(-1)?.payload).to.deep.equal([]);
+		observation = { code: "INVALID_CREDENTIALS", firstRejectedAt: 0, lastRejectedAt: 0, consecutive: 1 };
+		await harness.methods.onMessage(msg);
+		expect(harness.messageReplies.at(-1)?.payload).to.deep.equal([]);
+		observation = { ...observation, lastRejectedAt: 59_999, consecutive: 2 };
+		await harness.methods.onMessage(msg);
+		expect(harness.messageReplies.at(-1)?.payload).to.deep.equal([]);
+		observation = { ...observation, lastRejectedAt: 60_000 };
+		await harness.methods.onMessage(msg);
+		const result = harness.messageReplies.at(-1)?.payload as Array<Record<string, unknown>>;
+		expect(result).to.have.lengthOf(1);
+		expect(result[0]).to.include({ check: "loginRejected", severity: "error", lens: "running" });
+		expect(JSON.stringify(result)).not.to.include("INVALID_CREDENTIALS");
+		observation = undefined;
+		await harness.methods.onMessage(msg);
+		expect(harness.messageReplies.at(-1)?.payload).to.deep.equal([]);
+	});
+});
+
 describe("central credential adapter integration", () => {
 	const credentialId = "system.credentials.webuntis2_0";
 	const school = {
@@ -3549,6 +3700,71 @@ describe("central credential adapter integration", () => {
 		expect(harness.configUpdates).to.be.empty;
 		expect(await harness.methods.getConnectionConfig()).to.include({ username: "student", password: "test" });
 		expect(JSON.stringify(harness.warnings)).not.to.include("test");
+	});
+
+	it("leaves the live connection indicator unchanged when testing unsaved school settings", async () => {
+		const harness = makeAdapterHarness(async () => []);
+		addCredential(harness);
+		setConfiguredCredential(harness);
+		const otherSchool = { ...school, loginName: "Other", schoolId: 99 };
+		Object.assign((harness.adapter as { webUntis: object }).webUntis, {
+			searchSchools: async () => [otherSchool],
+			testConnection: async () => ({ ok: false, code: "INVALID_CREDENTIALS" }),
+		});
+		harness.values.set("info.connection", true);
+		await harness.methods.onMessage({
+			_id: 8,
+			command: "searchSchools",
+			from: "system.adapter.admin.0",
+			callback: { id: 2, ack: false, time: Date.now(), message: {} },
+			message: { query: "Other" },
+		});
+		const selection = (harness.messageReplies[0].payload as Array<{ value: string }>)[0].value;
+		await harness.methods.onMessage(testConnectionMessage({ schoolSelection: selection, credentialId }));
+		expect(harness.messageReplies.at(-1)?.payload).to.deep.equal({
+			ok: false,
+			code: "INVALID_CREDENTIALS",
+			error: "INVALID_CREDENTIALS",
+		});
+		expect(harness.values.get("info.connection")).to.equal(true);
+	});
+
+	it("clears rejection health after successful saved settings, not unsaved settings", async () => {
+		const harness = makeAdapterHarness(async () => []);
+		addCredential(harness);
+		setConfiguredCredential(harness);
+		const otherSchool = { ...school, loginName: "Other", schoolId: 99 };
+		let rejected = true;
+		let clears = 0;
+		Object.assign((harness.adapter as { webUntis: object }).webUntis, {
+			searchSchools: async () => [otherSchool],
+			testConnection: async () => ({ ok: true }),
+			getLastLoginRejection: () =>
+				rejected
+					? { code: "INVALID_CREDENTIALS", firstRejectedAt: 0, lastRejectedAt: 300_000, consecutive: 2 }
+					: undefined,
+			clearSession: () => {
+				rejected = false;
+				clears++;
+			},
+		});
+		await harness.methods.onMessage({
+			_id: 8,
+			command: "searchSchools",
+			from: "system.adapter.admin.0",
+			callback: { id: 2, ack: false, time: Date.now(), message: {} },
+			message: { query: "Other" },
+		});
+		const otherSelection = (harness.messageReplies[0].payload as Array<{ value: string }>)[0].value;
+		await harness.methods.onMessage(testConnectionMessage({ schoolSelection: otherSelection, credentialId }));
+		expect(rejected).to.equal(true);
+		expect(clears).to.equal(0);
+		await harness.methods.onMessage(
+			testConnectionMessage({ schoolSelection: encodeSchoolSelection(school), credentialId }),
+		);
+		expect(rejected).to.equal(false);
+		expect(clears).to.equal(1);
+		expect(harness.values.get("info.connection")).to.equal(true);
 	});
 
 	it("rejects connection tests from non-Admin senders before using credentials", async () => {

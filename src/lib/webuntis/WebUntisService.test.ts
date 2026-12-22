@@ -1,6 +1,9 @@
 /* eslint-disable @typescript-eslint/require-await, @typescript-eslint/no-base-to-string, curly */
 
 import { expect } from "chai";
+import { useFakeTimers } from "sinon";
+import { WebUntisClient } from "./WebUntisClient";
+import { decodeSchoolSelection, encodeSchoolSelection, schoolResultToConfig, searchSchools } from "./SchoolDiscovery";
 import { WebUntisError } from "./WebUntisErrors";
 import { WebUntisService } from "./WebUntisService";
 
@@ -32,6 +35,161 @@ function fetchFor(calls: string[], failingMasterdata = false): typeof fetch {
 		return json({ result: [{ id: 1, name: method }] });
 	};
 }
+
+describe("WebUntis transport and login rejection safety", () => {
+	it("rejects insecure or credential-bearing configured and discovered server addresses before fetching", async () => {
+		let requests = 0;
+		const fetchMock: typeof fetch = async () => {
+			requests++;
+			return json({});
+		};
+		const school = {
+			displayName: "Example",
+			address: "Example",
+			loginName: "example",
+			schoolId: 1,
+			server: "example.invalid",
+			serverUrl: "https://example.invalid/WebUntis/?school=example",
+			mobileServiceUrl: null,
+		};
+		expect(schoolResultToConfig(school).server).to.equal(school.serverUrl);
+		for (const server of ["http://example.invalid", "https://fake-user:fake-secret@example.invalid", "not a URL"]) {
+			const service = new WebUntisService(undefined, undefined, undefined, fetchMock);
+			expect(() => new WebUntisClient({ ...config, server }, fetchMock)).to.throw("valid HTTPS server address");
+			expect(await service.testConnection({ ...config, server })).to.deep.equal({
+				ok: false,
+				code: "INVALID_CONFIG",
+			});
+			expect(decodeSchoolSelection(encodeSchoolSelection({ ...school, serverUrl: server }))).to.equal(undefined);
+			expect(() => schoolResultToConfig({ ...school, serverUrl: server })).to.throw("valid HTTPS server address");
+		}
+		expect(requests).to.equal(0);
+	});
+
+	it("does not follow login, authenticated or discovery redirects", async () => {
+		let requests = 0;
+		for (const status of [307, 308]) {
+			const client = new WebUntisClient(config, async (_input, init) => {
+				requests++;
+				expect(init?.redirect).to.equal("manual");
+				return new Response(null, { status, headers: { location: "https://redirect.invalid/secret" } });
+			});
+			const rejected = await client
+				.authenticate(config.username, config.password)
+				.catch(error => error as WebUntisError);
+			expect(rejected).to.be.instanceOf(WebUntisError);
+			expect((rejected as WebUntisError).code).to.equal("REDIRECTED");
+			const dataError = await client
+				.getClassId({ sessionId: "secret-session", personType: 5, personId: 1, klasseId: 2 })
+				.catch(error => error as WebUntisError);
+			expect((dataError as WebUntisError).code).to.equal("SESSION_EXPIRED");
+		}
+		const searchError = await searchSchools("Example", async (_input, init) => {
+			requests++;
+			expect(init?.redirect).to.equal("manual");
+			return new Response(null, { status: 307, headers: { location: "https://redirect.invalid" } });
+		}).catch(error => error as WebUntisError);
+		expect((searchError as WebUntisError).code).to.equal("REDIRECTED");
+		expect(requests).to.equal(5);
+	});
+
+	it("keeps provider error messages and every URL component out of diagnostics and exceptions", async () => {
+		const diagnostics: unknown[] = [];
+		const client = new WebUntisClient(
+			config,
+			async () => {
+				const response = json({
+					error: { code: -9876, message: "PRIVATE_ERROR_TOKEN", SECRET_FIELD: "private" },
+				});
+				Object.defineProperty(response, "url", {
+					value: "https://fake-user:URL_PASSWORD@example.invalid/URL_SECRET?token=TOKEN_QUERY#FRAGMENT",
+				});
+				return response;
+			},
+			undefined,
+			diagnostic => diagnostics.push(diagnostic),
+		);
+		const error = await client
+			.getSubjects({ sessionId: "secret-session", personType: 5, personId: 1, klasseId: 2 })
+			.catch(error => error as WebUntisError);
+		expect((error as WebUntisError).message).to.include("code -9876");
+		const output = JSON.stringify(diagnostics) + (error as WebUntisError).message;
+		for (const secret of [
+			"PRIVATE_ERROR_TOKEN",
+			"SECRET_FIELD",
+			"URL_PASSWORD",
+			"URL_SECRET",
+			"TOKEN_QUERY",
+			"FRAGMENT",
+			"fake-user",
+			"secret-session",
+		]) {
+			expect(output).not.to.include(secret);
+		}
+	});
+
+	it("limits unchanged rejected credentials to one automatic attempt per cooldown and tracks actual responses", async () => {
+		const clock = useFakeTimers({ now: 1_000_000, toFake: ["Date"] });
+		try {
+			let authentications = 0;
+			let reject = true;
+			const service = new WebUntisService(undefined, undefined, undefined, async () => {
+				authentications++;
+				return reject
+					? json({ error: { code: -8504 } })
+					: json({ result: { sessionId: "session", personType: 5, personId: 1, klasseId: 2 } });
+			});
+			const calls = [
+				() => service.loadStudentIdentities(config),
+				() => service.loadCurrentSchoolYear(config),
+				() => service.loadMessagesOfDay(config),
+				() => service.loadUnreadMessages(config),
+			];
+			for (const call of calls) {
+				const error = await call().catch(error => error as WebUntisError);
+				expect((error as WebUntisError).code).to.equal("INVALID_CREDENTIALS");
+			}
+			expect(authentications).to.equal(1);
+			expect(service.getLastLoginRejection()).to.deep.equal({
+				code: "INVALID_CREDENTIALS",
+				firstRejectedAt: 1_000_000,
+				lastRejectedAt: 1_000_000,
+				consecutive: 1,
+			});
+			// Manual unsaved connection tests must not mutate the configured account's health.
+			expect(await service.testConnection({ ...config, password: "different" })).to.deep.equal({
+				ok: false,
+				code: "INVALID_CREDENTIALS",
+			});
+			expect(service.getLastLoginRejection()?.consecutive).to.equal(1);
+			clock.tick(5 * 60 * 1000);
+			await service.loadStudentIdentities(config).catch(() => undefined);
+			expect(authentications).to.equal(3);
+			expect(service.getLastLoginRejection()).to.deep.equal({
+				code: "INVALID_CREDENTIALS",
+				firstRejectedAt: 1_000_000,
+				lastRejectedAt: 1_300_000,
+				consecutive: 2,
+			});
+			reject = false;
+			expect(await service.loadStudentIdentities({ ...config, password: "changed" })).to.deep.equal([
+				{ id: 1, name: "" },
+			]);
+			expect(authentications).to.equal(4);
+			expect(service.getLastLoginRejection()).to.equal(undefined);
+			reject = true;
+			service.clearSession();
+			await service.loadStudentIdentities(config).catch(() => undefined);
+			expect(service.getLastLoginRejection()?.consecutive).to.equal(1);
+			service.clearSession();
+			expect(service.getLastLoginRejection()).to.equal(undefined);
+			await service.loadStudentIdentities(config).catch(() => undefined);
+			expect(authentications).to.equal(6);
+		} finally {
+			clock.restore();
+		}
+	});
+});
 
 describe("WebUntis service session and master data caching", () => {
 	it("aborts in-flight session authentication and rejects its stale result", async () => {
@@ -405,7 +563,7 @@ describe("WebUntis service session and master data caching", () => {
 		expect(warnings).to.deep.equal(["Master data refresh failed; existing master data is being reused"]);
 	});
 
-	it("includes WebUntis JSON-RPC error details in timetable failures", async () => {
+	it("includes only safe numeric WebUntis JSON-RPC error details in timetable failures", async () => {
 		const service = new WebUntisService(undefined, undefined, undefined, async (_input, init) => {
 			const body = JSON.parse(String(init?.body || "{}")) as { method?: string };
 			if (body.method === "authenticate") {
@@ -418,7 +576,8 @@ describe("WebUntis service session and master data caching", () => {
 			await service.loadTimetable(config, new Date("2026-09-11T08:00:00"));
 			expect.fail("expected timetable request to fail");
 		} catch (error) {
-			expect((error as Error).message).to.include("code -1: Temporary timetable error");
+			expect((error as Error).message).to.include("code -1");
+			expect((error as Error).message).not.to.include("Temporary timetable error");
 		}
 	});
 

@@ -50,6 +50,9 @@ import type {
 
 const TRANSIENT_REQUEST_MAX_ATTEMPTS = 3;
 const MAX_VERIFIED_SCHOOL_SELECTIONS = 200;
+const LOGIN_HEALTH_GRACE_MS = 60_000;
+
+type InboxMessageId = string | number;
 const TIMETABLE_GROUPS = ["today", "tomorrow", "week"] as const;
 type AdapterStateDefinition = {
 	type: "string" | "number" | "boolean";
@@ -443,7 +446,14 @@ class WebuntisNext extends utils.Adapter {
 		);
 		this.on("ready", this.onReady.bind(this));
 		this.on("message", this.onMessage.bind(this));
-		this.on("stateChange", this.onStateChange.bind(this));
+		this.on("stateChange", (id, state) => {
+			void this.onStateChange(id, state).catch(error => {
+				if (!this.unloaded) {
+					const code = error instanceof WebUntisError ? error.code : "UNEXPECTED_RESPONSE";
+					this.log.warn(`WebUntis state command failed: ${code}`);
+				}
+			});
+		});
 		this.on("unload", this.onUnload.bind(this));
 	}
 
@@ -469,20 +479,57 @@ class WebuntisNext extends utils.Adapter {
 		if (state.val === true) {
 			const markReadMatch = /^inbox\.unread\.([a-zA-Z0-9_-]+)\.markRead$/.exec(localId);
 			if (markReadMatch) {
-				return this.enqueueInboxMutation(() => this.markInboxMessageRead(markReadMatch[1]));
+				const slot = markReadMatch[1];
+				const expectedId = await this.readInboxMessageId(`inbox.unread.${slot}`, state.ts);
+				if (expectedId !== undefined && !this.unloaded) {
+					await this.enqueueInboxMutation(() => this.markInboxMessageRead(slot, expectedId, state.ts));
+				}
+				return;
 			}
 		}
 		if (state.val === true) {
 			const markUnreadMatch = /^inbox\.read\.([a-zA-Z0-9_-]+)\.markAsUnread$/.exec(localId);
 			if (markUnreadMatch) {
-				return this.enqueueInboxMutation(() => this.markInboxMessageUnread(markUnreadMatch[1]));
+				const slot = markUnreadMatch[1];
+				const expectedId = await this.readInboxMessageId(`inbox.read.${slot}`, state.ts);
+				if (expectedId !== undefined && !this.unloaded) {
+					await this.enqueueInboxMutation(() => this.markInboxMessageUnread(slot, expectedId, state.ts));
+				}
+				return;
 			}
 		}
 	}
 
-	private async markInboxMessageUnread(readSlot: string): Promise<void> {
+	private async readInboxMessageId(path: string, commandTs?: number): Promise<InboxMessageId | undefined> {
+		const idState = await this.getStateAsync(`${path}.id`);
+		// A delayed event can arrive after this numbered slot was already assigned to a new message.
+		const changedAt = idState?.lc ?? idState?.ts;
+		if (
+			typeof commandTs === "number" &&
+			Number.isFinite(commandTs) &&
+			typeof changedAt === "number" &&
+			changedAt > commandTs
+		) {
+			return undefined;
+		}
+		const value = idState?.val;
+		if (typeof value === "number" && Number.isSafeInteger(value)) {
+			return value;
+		}
+		return typeof value === "string" && value.trim() ? value : undefined;
+	}
+
+	private async markInboxMessageUnread(
+		readSlot: string,
+		expectedId: InboxMessageId,
+		commandTs?: number,
+	): Promise<void> {
 		const sourcePath = `inbox.read.${readSlot}`;
-		const sourceId = await this.getStateAsync(`${sourcePath}.id`);
+		const sourceId = await this.readInboxMessageId(sourcePath, commandTs);
+		// A previous command or refresh may have deleted or reused the numbered slot.
+		if (this.unloaded || sourceId !== expectedId) {
+			return;
+		}
 		const readInWebUntis = await this.getStateAsync(`${sourcePath}.readInWebUntis`);
 		if (readInWebUntis?.val !== false) {
 			await this.setStateAsync(`${sourcePath}.markAsUnread`, false, true);
@@ -490,7 +537,7 @@ class WebuntisNext extends utils.Adapter {
 		}
 
 		const fields: Array<[string, string, "string" | "number" | "boolean"]> = [
-			["id", "Message ID", typeof sourceId?.val === "number" ? "number" : "string"],
+			["id", "Message ID", typeof sourceId === "number" ? "number" : "string"],
 			["dateTime", "Date and time", "string"],
 			["sender", "Sender", "string"],
 			["subject", "Subject", "string"],
@@ -519,7 +566,7 @@ class WebuntisNext extends utils.Adapter {
 				message[field] = value.val;
 			}
 		}
-		const messageId = sourceId?.val ?? readSlot;
+		const messageId = sourceId;
 		const subject = typeof message.subject === "string" ? message.subject : `Message ${messageId}`;
 		await this.ensureTranslatedObject(
 			targetPath,
@@ -578,6 +625,7 @@ class WebuntisNext extends utils.Adapter {
 			"indicator",
 			false,
 		);
+		this.ensureActive();
 		await this.delObjectAsync(sourcePath, { recursive: true });
 		const remainingReadRows = await this.getObjectListAsync({
 			startkey: `${this.namespace}.inbox.read.`,
@@ -592,11 +640,18 @@ class WebuntisNext extends utils.Adapter {
 		await setStateChangedOrInitialize(this, "inbox.unread.count", usedSlots.size + 1);
 	}
 
-	private async markInboxMessageRead(messageId: string): Promise<void> {
+	private async markInboxMessageRead(
+		messageId: string,
+		expectedId: InboxMessageId,
+		commandTs?: number,
+	): Promise<void> {
 		const sourcePath = `inbox.unread.${messageId}`;
-		const sourceId = await this.getStateAsync(`${sourcePath}.id`);
+		const sourceId = await this.readInboxMessageId(sourcePath, commandTs);
+		if (this.unloaded || sourceId !== expectedId) {
+			return;
+		}
 		const fields: Array<[string, string, "string" | "number" | "boolean"]> = [
-			["id", "Message ID", typeof sourceId?.val === "number" ? "number" : "string"],
+			["id", "Message ID", typeof sourceId === "number" ? "number" : "string"],
 			["dateTime", "Date and time", "string"],
 			["sender", "Sender", "string"],
 			["subject", "Subject", "string"],
@@ -628,7 +683,7 @@ class WebuntisNext extends utils.Adapter {
 			const legacyLocalRead = await this.getStateAsync(`inbox.read.${slot}.readLocally`);
 			const channel = await this.getObjectAsync(`inbox.read.${slot}`);
 			entry.locallyRead = channel?.native?.locallyRead === true || legacyLocalRead?.val === true;
-			if (entry.id !== undefined && entry.id !== sourceId?.val) {
+			if (entry.id !== undefined && entry.id !== null && String(entry.id) !== String(sourceId)) {
 				readMessages.push(entry);
 			}
 		}
@@ -640,12 +695,13 @@ class WebuntisNext extends utils.Adapter {
 			}
 			sourceMessage[field] = current.val;
 		}
-		sourceMessage.id = sourceId?.val ?? messageId;
+		sourceMessage.id = sourceId;
 		sourceMessage.read = true;
 		sourceMessage.locallyRead = true;
 		readMessages.push(sourceMessage);
 		readMessages.sort((left, right) => String(left.dateTime ?? "").localeCompare(String(right.dateTime ?? "")));
 		for (const slot of existingSlots) {
+			this.ensureActive();
 			await this.delObjectAsync(`inbox.read.${slot}`, { recursive: true });
 		}
 		for (let index = 0; index < readMessages.length; index++) {
@@ -718,6 +774,7 @@ class WebuntisNext extends utils.Adapter {
 		}
 		await setStateChangedOrInitialize(this, "inbox.read.count", readMessages.length);
 		await this.setStateAsync(`${sourcePath}.markRead`, false, true);
+		this.ensureActive();
 		await this.delObjectAsync(sourcePath, { recursive: true });
 		const unreadRows = await this.getObjectListAsync({
 			startkey: `${this.namespace}.inbox.unread.`,
@@ -1343,7 +1400,7 @@ class WebuntisNext extends utils.Adapter {
 	private isSavedCredentialSelection(credentialId: string, schoolConfig: WebUntisSchoolConfig): boolean {
 		const configuredSchool = this.getSchoolConfig();
 		return (
-			credentialId === this.config.credentialId?.trim() &&
+			credentialId === (this.config.credentialId?.trim() ?? "") &&
 			configuredSchool.server === schoolConfig.server &&
 			configuredSchool.schoolName === schoolConfig.schoolName &&
 			configuredSchool.schoolId === schoolConfig.schoolId
@@ -2025,7 +2082,7 @@ class WebuntisNext extends utils.Adapter {
 					throw error;
 				}
 				this.log.debug(
-					`WebUntis absences request attempt ${attempt}/${TRANSIENT_REQUEST_MAX_ATTEMPTS} failed for student ${studentId}; retrying`,
+					`WebUntis absences request attempt ${attempt}/${TRANSIENT_REQUEST_MAX_ATTEMPTS} failed; retrying`,
 				);
 				await this.delay(attempt * 250);
 			}
@@ -3166,11 +3223,45 @@ class WebuntisNext extends utils.Adapter {
 		return selection;
 	}
 
+	private getHealthFindings(): Array<{
+		check: "loginRejected";
+		severity: "error";
+		lens: "running";
+		title: { en: string; de: string };
+		message: { en: string; de: string };
+	}> {
+		const rejection = this.webUntis.getLastLoginRejection();
+		if (
+			this.unloaded ||
+			!rejection ||
+			rejection.consecutive < 2 ||
+			rejection.lastRejectedAt - rejection.firstRejectedAt < LOGIN_HEALTH_GRACE_MS
+		) {
+			return [];
+		}
+		return [
+			{
+				check: "loginRejected",
+				severity: "error",
+				lens: "running",
+				title: { en: "WebUntis login rejected", de: "WebUntis-Anmeldung abgelehnt" },
+				message: {
+					en: "WebUntis repeatedly rejected the login. Check the school and login in WebUntis, then verify the selected ioBroker credential. If the account is blocked, contact your school.",
+					de: "WebUntis hat die Anmeldung wiederholt abgelehnt. Prüfe Schule und Anmeldung in WebUntis sowie die ausgewählten ioBroker-Zugangsdaten. Wende dich bei einer Kontosperre an deine Schule.",
+				},
+			},
+		];
+	}
+
 	private async onMessage(obj: ioBroker.Message): Promise<void> {
 		if (obj?.command === "searchSchools") {
 			this.log.debug(`School search request received (callback: ${Boolean(obj.callback)})`);
 		}
 		if (this.unloaded || !obj || !obj.command || !obj.callback) {
+			return;
+		}
+		if (obj.command === "getHealth") {
+			this.sendTo(obj.from, obj.command, this.getHealthFindings(), obj.callback);
 			return;
 		}
 		if (obj.command !== "searchSchools" && !/^system\.adapter\.admin\.\d+$/.test(obj.from)) {
@@ -3272,9 +3363,14 @@ class WebuntisNext extends utils.Adapter {
 							password: config.password,
 						});
 					}
-					await this.setState("info.connection", result.ok, true);
+					const testsSavedSelection = this.isSavedCredentialSelection(selectedCredentialId, config);
+					if (testsSavedSelection) {
+						await this.setState("info.connection", result.ok, true);
+					}
 					if (credentialGeneration !== this.credentialGeneration) {
-						await this.setState("info.connection", false, true);
+						if (testsSavedSelection) {
+							await this.setState("info.connection", false, true);
+						}
 						this.sendTo(
 							obj.from,
 							obj.command,
@@ -3284,6 +3380,10 @@ class WebuntisNext extends utils.Adapter {
 						return;
 					}
 					if (result.ok) {
+						// A real successful test of the saved settings invalidates a prior rejection and its retry cooldown.
+						if (testsSavedSelection && this.webUntis.getLastLoginRejection()) {
+							this.webUntis.clearSession();
+						}
 						if (selectedCredentialId && this.isSavedCredentialSelection(selectedCredentialId, config)) {
 							this.clearCentralCredentialFallback(selectedCredentialId);
 						}

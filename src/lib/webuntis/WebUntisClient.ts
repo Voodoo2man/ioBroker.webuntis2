@@ -4,6 +4,7 @@ import { normalizeGuardianTimetableExams } from "./Exams";
 import { normalizeLessons, resolveTimetableReferences, type TimetableMasterData } from "./Timetable";
 import type { HolidayEntry } from "./Holidays";
 import { WebUntisError } from "./WebUntisErrors";
+import { validateWebUntisServer } from "./SchoolDiscovery";
 import type {
 	TimetableQuery,
 	WebUntisConnectionConfig,
@@ -37,6 +38,75 @@ function isNullableString(value: unknown): value is string | null {
 	return value === null || typeof value === "string";
 }
 
+// Response key names are also server input. Keep useful, known schema terms without logging arbitrary text.
+const SAFE_DIAGNOSTIC_FIELDS = new Set([
+	"id",
+	"jsonrpc",
+	"result",
+	"error",
+	"code",
+	"message",
+	"data",
+	"errorMessage",
+	"loginError",
+	"state",
+	"sessionId",
+	"personType",
+	"personId",
+	"klasseId",
+	"klassen",
+	"loginServiceConfig",
+	"user",
+	"persons",
+	"days",
+	"gridEntries",
+	"type",
+	"duration",
+	"start",
+	"end",
+	"startDate",
+	"endDate",
+	"startTime",
+	"endTime",
+	"records",
+	"current",
+	"original",
+	"element",
+	"elements",
+	"elementPeriods",
+	"subject",
+	"name",
+	"text",
+	"title",
+	"status",
+	"statusCode",
+	"messagesOfDay",
+	"messages",
+	"schoolYear",
+	"schoolYearId",
+	"tenantId",
+	"students",
+	"date",
+	"homeworks",
+	"absences",
+	"options",
+	"entries",
+	"lessons",
+	"fields",
+	"content",
+	"class",
+	"teacher",
+	"room",
+]);
+
+function safeDiagnosticKey(key: string): string {
+	return SAFE_DIAGNOSTIC_FIELDS.has(key) || /^position\d{1,2}$/i.test(key) ? key : "<other>";
+}
+
+function diagnosticKeys(value: Record<string, unknown>): string[] {
+	return [...new Set(Object.keys(value).map(safeDiagnosticKey))].sort();
+}
+
 function guardianTimetableResponseShape(value: unknown): string {
 	const shape: Record<string, unknown> = {
 		rootType: Array.isArray(value) ? "array" : value === null ? "null" : typeof value,
@@ -44,11 +114,11 @@ function guardianTimetableResponseShape(value: unknown): string {
 	if (!isRecord(value)) {
 		return JSON.stringify(shape);
 	}
-	shape.rootKeys = Object.keys(value).sort();
+	shape.rootKeys = diagnosticKeys(value);
 	const timetable = isRecord(value.data) ? value.data : value;
 	shape.dataType = Array.isArray(value.data) ? "array" : value.data === undefined ? "missing" : typeof value.data;
 	if (isRecord(timetable)) {
-		shape.dataKeys = Object.keys(timetable).sort();
+		shape.dataKeys = diagnosticKeys(timetable);
 	}
 	if (Array.isArray(timetable.days)) {
 		shape.dayCount = timetable.days.length;
@@ -62,7 +132,12 @@ function guardianTimetableResponseShape(value: unknown): string {
 				if (!isRecord(entry)) {
 					continue;
 				}
-				const entryType = typeof entry.type === "string" ? entry.type : typeof entry.type;
+				const entryType =
+					typeof entry.type === "string"
+						? entry.type.toUpperCase().includes("EXAM")
+							? "EXAM"
+							: "other"
+						: typeof entry.type;
 				entryTypes.set(entryType, (entryTypes.get(entryType) ?? 0) + 1);
 				if (
 					typeof entry.type !== "string" ||
@@ -72,11 +147,13 @@ function guardianTimetableResponseShape(value: unknown): string {
 					continue;
 				}
 				const duration = entry.duration;
-				const positions = Object.entries(entry).filter(([key]) => /^position\d+$/i.test(key));
+				const positions = Object.entries(entry).filter(([key]) => /^position\d{1,2}$/i.test(key));
 				examShapes.push({
-					keys: Object.keys(entry).sort(),
+					keys: diagnosticKeys(entry),
 					duration: isRecord(duration)
-						? Object.fromEntries(Object.entries(duration).map(([key, field]) => [key, typeof field]))
+						? Object.fromEntries(
+								Object.entries(duration).map(([key, field]) => [safeDiagnosticKey(key), typeof field]),
+							)
 						: typeof duration,
 					positions: positions.map(([key, position]) => ({
 						key,
@@ -87,20 +164,26 @@ function guardianTimetableResponseShape(value: unknown): string {
 							const current = item.current;
 							const original = item.original;
 							return {
-								keys: Object.keys(item).sort(),
+								keys: diagnosticKeys(item),
 								current: isRecord(current)
 									? {
-											keys: Object.keys(current).sort(),
+											keys: diagnosticKeys(current),
 											fieldTypes: Object.fromEntries(
-												Object.entries(current).map(([field, value]) => [field, typeof value]),
+												Object.entries(current).map(([field, value]) => [
+													safeDiagnosticKey(field),
+													typeof value,
+												]),
 											),
 										}
 									: typeof current,
 								original: isRecord(original)
 									? {
-											keys: Object.keys(original).sort(),
+											keys: diagnosticKeys(original),
 											fieldTypes: Object.fromEntries(
-												Object.entries(original).map(([field, value]) => [field, typeof value]),
+												Object.entries(original).map(([field, value]) => [
+													safeDiagnosticKey(field),
+													typeof value,
+												]),
 											),
 										}
 									: typeof original,
@@ -308,7 +391,7 @@ function isLoginPagePayload(value: unknown): boolean {
 }
 
 function getEndpoint(server: string, schoolName: string): string {
-	const url = new URL(server);
+	const url = validateWebUntisServer(server);
 	const webUntisPath = url.pathname.match(/^(.*\/WebUntis)(?:\/|$)/i)?.[1] || "/WebUntis";
 	return `${url.origin}${webUntisPath}/jsonrpc.do?school=${encodeURIComponent(schoolName)}`;
 }
@@ -354,9 +437,9 @@ function getResponseType(body: string, contentType: string): WebUntisHttpDiagnos
 }
 
 function redactUrl(url: string): string {
-	return url
-		.replace(/;jsessionid=[^?;]+/gi, ";jsessionid=<redacted>")
-		.replace(/([?&](?:studentId|resources)=)[^&]*/gi, "$1<redacted>");
+	// Hostnames, arbitrary paths, fragments and query parameters can contain private data.
+	// The diagnostic's method already identifies the request without exposing an address.
+	return url ? "<redacted>" : "";
 }
 
 function getCookieHeader(headers: Headers): string | undefined {
@@ -434,22 +517,60 @@ export class WebUntisClient {
 		return this.abortSignal ? AbortSignal.any([timeoutSignal, this.abortSignal]) : timeoutSignal;
 	}
 
+	private emitDiagnostic(diagnostic: WebUntisHttpDiagnostic): void {
+		const mediaType = diagnostic.contentType.split(";", 1)[0].trim().toLowerCase();
+		const knownType = [
+			"application/json",
+			"application/problem+json",
+			"text/html",
+			"text/plain",
+			"application/octet-stream",
+		].includes(mediaType);
+		this.onDiagnostic?.({ ...diagnostic, contentType: knownType ? mediaType : mediaType ? "other" : "" });
+	}
+
+	private async fetchRequest(input: string | URL, init: RequestInit, authentication = false): Promise<Response> {
+		let response: Response;
+		try {
+			response = await this.fetchImpl(input, { ...init, redirect: "manual" });
+		} catch (error) {
+			if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) {
+				throw error;
+			}
+			throw new WebUntisError("SERVER_UNREACHABLE", "WebUntis request failed");
+		}
+		if (response.redirected || (response.status >= 300 && response.status < 400)) {
+			await response.body?.cancel().catch(() => undefined);
+			throw new WebUntisError(
+				authentication ? "REDIRECTED" : "SESSION_EXPIRED",
+				authentication
+					? "WebUntis redirected the authentication request"
+					: "WebUntis redirected an authenticated request",
+			);
+		}
+		return response;
+	}
+
 	/**
 	 *
 	 */
 	public async authenticate(username: string, password: string): Promise<WebUntisSession> {
 		try {
-			const response = await this.fetchImpl(this.endpoint, {
-				method: "POST",
-				headers: { "content-type": "application/json", accept: "application/json" },
-				body: JSON.stringify({
-					id: Date.now().toString(),
-					method: "authenticate",
-					params: { user: username, password, client: "ioBroker.webuntis2" },
-					jsonrpc: "2.0",
-				}),
-				signal: this.getRequestSignal(),
-			});
+			const response = await this.fetchRequest(
+				this.endpoint,
+				{
+					method: "POST",
+					headers: { "content-type": "application/json", accept: "application/json" },
+					body: JSON.stringify({
+						id: Date.now().toString(),
+						method: "authenticate",
+						params: { user: username, password, client: "ioBroker.webuntis2" },
+						jsonrpc: "2.0",
+					}),
+					signal: this.getRequestSignal(),
+				},
+				true,
+			);
 			this.sessionCookie = getCookieHeader(response.headers);
 			this.authenticatedAt = Date.now();
 			const contentType = response.headers.get("content-type") || "";
@@ -472,21 +593,24 @@ export class WebUntisClient {
 				length: body.length,
 				type,
 				cookiePresent: Boolean(this.sessionCookie),
-				responseHeaders: Array.from(response.headers.keys()).sort(),
+				responseHeaders: Array.from(response.headers.keys())
+					.filter(key =>
+						["content-type", "content-length", "set-cookie", "date", "location", "cache-control"].includes(
+							key,
+						),
+					)
+					.sort(),
 			};
 			if (isRecord(payload)) {
-				diagnostic.keys = Object.keys(payload);
+				diagnostic.keys = diagnosticKeys(payload);
 				if (isRecord(payload.error)) {
-					diagnostic.errorKeys = Object.keys(payload.error);
+					diagnostic.errorKeys = diagnosticKeys(payload.error);
 					if (typeof payload.error.code === "number") {
 						diagnostic.errorCode = payload.error.code;
 					}
-					if (typeof payload.error.message === "string") {
-						diagnostic.errorMessage = payload.error.message.slice(0, 120);
-					}
 				}
 				if (isRecord(payload.result)) {
-					diagnostic.resultKeys = Object.keys(payload.result);
+					diagnostic.resultKeys = diagnosticKeys(payload.result);
 					if (typeof payload.result.personType === "number") {
 						diagnostic.personType = payload.result.personType;
 					}
@@ -504,7 +628,7 @@ export class WebUntisClient {
 					diagnostic.resultLength = payload.result.length;
 				}
 			}
-			this.onDiagnostic?.(diagnostic);
+			this.emitDiagnostic(diagnostic);
 			if (!response.ok) {
 				throw new WebUntisError("SERVER_UNREACHABLE", `WebUntis HTTP ${response.status}`);
 			}
@@ -982,7 +1106,7 @@ export class WebUntisClient {
 				if (options.studentId) {
 					requestUrl.searchParams.set("studentId", String(options.studentId));
 				}
-				const response = await this.fetchImpl(requestUrl, {
+				const response = await this.fetchRequest(requestUrl, {
 					method: "GET",
 					signal: this.getRequestSignal(),
 					headers: {
@@ -1002,7 +1126,7 @@ export class WebUntisClient {
 				} catch {
 					payload = undefined;
 				}
-				this.onDiagnostic?.({
+				this.emitDiagnostic({
 					method: "getExams",
 					authContext,
 					personType: session.personType,
@@ -1210,7 +1334,7 @@ export class WebUntisClient {
 			periodTypes: "",
 			timetableType: "MY_TIMETABLE",
 		}).toString();
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1266,7 +1390,7 @@ export class WebUntisClient {
 		url.searchParams.set("resources", String(studentId));
 		url.searchParams.set("periodTypes", "");
 		url.searchParams.set("timetableType", "MY_TIMETABLE");
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1287,7 +1411,7 @@ export class WebUntisClient {
 			payload = undefined;
 		}
 		const contentType = response.headers.get("content-type") || "";
-		this.onDiagnostic?.({
+		this.emitDiagnostic({
 			method: "getGuardianTimetableExams",
 			authContext: "bearer",
 			personType: session.personType,
@@ -1319,7 +1443,7 @@ export class WebUntisClient {
 		try {
 			return normalizeGuardianTimetableExams(payload, studentId, studentName);
 		} catch {
-			this.onDiagnostic?.({
+			this.emitDiagnostic({
 				method: "getGuardianTimetableExamsResponseShape",
 				status: response.status,
 				contentType,
@@ -1382,7 +1506,7 @@ export class WebUntisClient {
 		const schoolCookies = [...new Set([`_${Buffer.from(this.schoolName).toString("base64")}`, this.schoolName])];
 		for (let index = 0; index < schoolCookies.length; index++) {
 			const schoolCookie = schoolCookies[index];
-			const response = await this.fetchImpl(url, {
+			const response = await this.fetchRequest(url, {
 				method: "GET",
 				signal: this.getRequestSignal(),
 				headers: {
@@ -1396,7 +1520,7 @@ export class WebUntisClient {
 			const cookie = mergeCookieHeader(this.sessionCookie, response.headers);
 			this.sessionCookie = cookie.value;
 			const body = await response.text();
-			this.onDiagnostic?.({
+			this.emitDiagnostic({
 				method: tokenMethod,
 				...(context === "exams"
 					? {
@@ -1455,7 +1579,7 @@ export class WebUntisClient {
 		tenantId?: string,
 	): Promise<ParentExamContext> {
 		const url = this.restUrl("/api/rest/view/v1/app/data");
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1509,11 +1633,11 @@ export class WebUntisClient {
 			sessionCookieChanged: cookie.sessionCookieChanged,
 		};
 		if (response.status === 401 || response.redirected || (isRecord(payload) && isLoginPagePayload(payload))) {
-			this.onDiagnostic?.(diagnosticBase);
+			this.emitDiagnostic(diagnosticBase);
 			throw new WebUntisError("SESSION_EXPIRED", "WebUntis parent exam context session expired");
 		}
 		if (!response.ok) {
-			this.onDiagnostic?.(diagnosticBase);
+			this.emitDiagnostic(diagnosticBase);
 			throw new WebUntisError(
 				"API_REQUEST",
 				`WebUntis parent exam context request failed (HTTP ${response.status}, auth=bearer, personType=${session.personType}, childScope=unresolved)`,
@@ -1523,7 +1647,7 @@ export class WebUntisClient {
 		try {
 			context = parseParentExamContext(payload);
 		} catch {
-			this.onDiagnostic?.(diagnosticBase);
+			this.emitDiagnostic(diagnosticBase);
 			throw new WebUntisError(
 				"INVALID_RESPONSE",
 				`Invalid WebUntis parent exam context response (auth=bearer, personType=${session.personType}, childScope=unresolved)`,
@@ -1531,7 +1655,7 @@ export class WebUntisClient {
 		}
 		const childScope =
 			context.students.length === 1 ? "unique" : context.students.length > 1 ? "ambiguous" : "unresolved";
-		this.onDiagnostic?.({
+		this.emitDiagnostic({
 			...diagnosticBase,
 			childScope,
 			linkedStudentCount: context.students.length,
@@ -1544,7 +1668,7 @@ export class WebUntisClient {
 
 	private async restRequest(path: string, session: WebUntisSession, token: string, method: string): Promise<unknown> {
 		const url = this.restUrl(path);
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1562,7 +1686,7 @@ export class WebUntisClient {
 		} catch {
 			payload = undefined;
 		}
-		this.onDiagnostic?.({
+		this.emitDiagnostic({
 			method,
 			status: response.status,
 			contentType: response.headers.get("content-type") || "",
@@ -1573,7 +1697,7 @@ export class WebUntisClient {
 			cookiePresent: Boolean(this.sessionCookie),
 			cookieChanged: cookie.changed,
 			sessionCookieChanged: cookie.sessionCookieChanged,
-			resultKeys: isRecord(payload) ? Object.keys(payload) : undefined,
+			resultKeys: isRecord(payload) ? diagnosticKeys(payload) : undefined,
 		});
 		if (response.status === 401 || response.redirected || (isRecord(payload) && isLoginPagePayload(payload))) {
 			throw new WebUntisError("SESSION_EXPIRED", "WebUntis session expired while loading messages");
@@ -1598,7 +1722,7 @@ export class WebUntisClient {
 	 */
 	public async getClassId(session: WebUntisSession): Promise<number | null> {
 		const url = this.endpoint.replace(/\/jsonrpc\.do\?.*$/i, "/api/daytimetable/config");
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1617,7 +1741,7 @@ export class WebUntisClient {
 		try {
 			payload = JSON.parse(body);
 		} catch {
-			this.onDiagnostic?.({
+			this.emitDiagnostic({
 				method: "getClassId",
 				status: response.status,
 				contentType,
@@ -1628,7 +1752,7 @@ export class WebUntisClient {
 			});
 			return null;
 		}
-		this.onDiagnostic?.({
+		this.emitDiagnostic({
 			method: "getClassId",
 			status: response.status,
 			contentType,
@@ -1637,9 +1761,9 @@ export class WebUntisClient {
 			length: body.length,
 			type,
 			resultType: "object",
-			resultKeys: isRecord(payload) ? Object.keys(payload) : undefined,
+			resultKeys: isRecord(payload) ? diagnosticKeys(payload) : undefined,
 			dataType: isRecord(payload) ? typeof payload.data : typeof payload,
-			dataKeys: isRecord(payload) && isRecord(payload.data) ? Object.keys(payload.data) : [],
+			dataKeys: isRecord(payload) && isRecord(payload.data) ? diagnosticKeys(payload.data) : [],
 			classIdType: isRecord(payload) && isRecord(payload.data) ? typeof payload.data.klasseId : "missing",
 			classIdPresent: getClassIdFromConfig(payload) !== null,
 			cookiePresent: Boolean(this.sessionCookie),
@@ -1666,7 +1790,7 @@ export class WebUntisClient {
 		url.searchParams.set("elementId", String(session.personId));
 		url.searchParams.set("date", localDateString(date));
 		url.searchParams.set("formatId", "1");
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1688,7 +1812,7 @@ export class WebUntisClient {
 			throw new WebUntisError("INVALID_RESPONSE", "Invalid WebUntis public timetable response");
 		}
 		const periods = publicPeriods(payload, session.personId);
-		this.onDiagnostic?.({
+		this.emitDiagnostic({
 			method: "getPublicTimetable",
 			status: response.status,
 			contentType,
@@ -1698,17 +1822,11 @@ export class WebUntisClient {
 			type,
 			resultType: "array",
 			resultLength: periods.length,
-			resultKeys: isRecord(payload) ? Object.keys(payload) : undefined,
+			resultKeys: isRecord(payload) ? diagnosticKeys(payload) : undefined,
 			cookiePresent: Boolean(this.sessionCookie),
 			cookieChanged: cookie.changed,
 			sessionCookieChanged: cookie.sessionCookieChanged,
 			cookieCount: this.sessionCookie ? this.sessionCookie.split(/;\s*/).length : 0,
-			errorMessage:
-				isRecord(payload) && typeof payload.errorMessage === "string"
-					? payload.errorMessage.slice(0, 120)
-					: isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
-						? payload.error.message.slice(0, 120)
-						: undefined,
 		});
 		if (!response.ok) {
 			throw new WebUntisError("SERVER_UNREACHABLE", `WebUntis HTTP ${response.status}`);
@@ -1721,7 +1839,7 @@ export class WebUntisClient {
 	 */
 	public async getSupportedPerson(session: WebUntisSession): Promise<{ id: number; type: number } | null> {
 		const url = this.endpoint.replace(/\/jsonrpc\.do\?.*$/i, "/api/app/config");
-		const response = await this.fetchImpl(url, {
+		const response = await this.fetchRequest(url, {
 			method: "GET",
 			signal: this.getRequestSignal(),
 			headers: {
@@ -1739,7 +1857,7 @@ export class WebUntisClient {
 		try {
 			payload = JSON.parse(body);
 		} catch {
-			this.onDiagnostic?.({
+			this.emitDiagnostic({
 				method: "getSupportedPerson",
 				status: response.status,
 				contentType,
@@ -1751,7 +1869,7 @@ export class WebUntisClient {
 			return null;
 		}
 		const person = getSupportedPerson(payload);
-		this.onDiagnostic?.({
+		this.emitDiagnostic({
 			method: "getSupportedPerson",
 			status: response.status,
 			contentType,
@@ -1761,15 +1879,11 @@ export class WebUntisClient {
 			type: getResponseType(body, contentType),
 			resultType: person ? "object" : "missing",
 			personCandidate: Boolean(person),
-			resultKeys: isRecord(payload) ? Object.keys(payload) : undefined,
+			resultKeys: isRecord(payload) ? diagnosticKeys(payload) : undefined,
 			cookiePresent: Boolean(this.sessionCookie),
 			cookieChanged: cookie.changed,
 			sessionCookieChanged: cookie.sessionCookieChanged,
 			cookieCount: this.sessionCookie ? this.sessionCookie.split(/;\s*/).length : 0,
-			errorMessage:
-				isRecord(payload) && typeof payload.errorMessage === "string"
-					? payload.errorMessage.slice(0, 120)
-					: undefined,
 		});
 		if (response.redirected || isLoginPagePayload(payload)) {
 			throw new WebUntisError("SESSION_EXPIRED", "WebUntis session expired");
@@ -1790,7 +1904,7 @@ export class WebUntisClient {
 				`/jsonrpc.do;jsessionid=${encodeURIComponent(session.sessionId)}?`,
 			);
 			const requestOptions = isRecord(params) && isRecord(params.options) ? params.options : undefined;
-			const response = await this.fetchImpl(sessionEndpoint, {
+			const response = await this.fetchRequest(sessionEndpoint, {
 				method: "POST",
 				headers: {
 					"content-type": "application/json",
@@ -1840,14 +1954,11 @@ export class WebUntisClient {
 				endDate: typeof requestOptions?.endDate === "number" ? requestOptions.endDate : undefined,
 			};
 			if (isRecord(payload)) {
-				diagnostic.keys = Object.keys(payload);
+				diagnostic.keys = diagnosticKeys(payload);
 				if (isRecord(payload.error)) {
-					diagnostic.errorKeys = Object.keys(payload.error);
+					diagnostic.errorKeys = diagnosticKeys(payload.error);
 					if (typeof payload.error.code === "number") {
 						diagnostic.errorCode = payload.error.code;
-					}
-					if (typeof payload.error.message === "string") {
-						diagnostic.errorMessage = payload.error.message.slice(0, 120);
 					}
 				}
 				if (Array.isArray(payload.result)) {
@@ -1855,12 +1966,12 @@ export class WebUntisClient {
 					diagnostic.resultLength = payload.result.length;
 				} else if (isRecord(payload.result)) {
 					diagnostic.resultType = "object";
-					diagnostic.resultKeys = Object.keys(payload.result);
+					diagnostic.resultKeys = diagnosticKeys(payload.result);
 				} else {
 					diagnostic.resultType = payload.result === undefined ? "missing" : "primitive";
 				}
 			}
-			this.onDiagnostic?.(diagnostic);
+			this.emitDiagnostic(diagnostic);
 			if (!response.ok) {
 				throw new WebUntisError("SERVER_UNREACHABLE", `WebUntis HTTP ${response.status}`);
 			}
@@ -1881,16 +1992,9 @@ export class WebUntisClient {
 				if (payload.error.code === -7001 || payload.error.code === -8520) {
 					throw new WebUntisError("SESSION_EXPIRED", "WebUntis session expired");
 				}
-				const details = [
-					typeof payload.error.code === "number" || typeof payload.error.code === "string"
-						? `code ${payload.error.code}`
-						: "",
-					typeof payload.error.message === "string" ? payload.error.message.slice(0, 120) : "",
-				].filter(Boolean);
-				throw new WebUntisError(
-					"UNEXPECTED_RESPONSE",
-					`WebUntis timetable request failed${details.length ? ` (${details.join(": ")})` : ""}`,
-				);
+				const code = payload.error.code;
+				const detail = typeof code === "number" && Number.isSafeInteger(code) ? ` (code ${code})` : "";
+				throw new WebUntisError("UNEXPECTED_RESPONSE", `WebUntis timetable request failed${detail}`);
 			}
 			if (!validateResult(payload.result)) {
 				throw new WebUntisError("INVALID_RESPONSE", `Invalid WebUntis ${method} result`);
