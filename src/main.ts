@@ -320,7 +320,9 @@ class WebuntisNext extends utils.Adapter {
 	private refreshMutationQueue: Promise<void> = Promise.resolve();
 	private lastMessageWarningAt = 0;
 	private lastNewsOfDayWarningAt = 0;
+	// oxlint-disable-next-line no-unused-private-class-members -- accessed via the typed warningKey in logOptionalRefreshFailure
 	private lastHomeworkWarningAt = 0;
+	// oxlint-disable-next-line no-unused-private-class-members -- accessed via the typed warningKey in logOptionalRefreshFailure
 	private lastAbsencesWarningAt = 0;
 	private lastExamsWarningAt = 0;
 	private knownStudentIdentities?: Array<{ id: number; name: string }>;

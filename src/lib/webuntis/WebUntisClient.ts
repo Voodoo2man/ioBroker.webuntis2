@@ -1312,6 +1312,7 @@ export class WebUntisClient {
 		return childExams.flat();
 	}
 
+	// oxlint-disable-next-line no-unused-private-class-members -- retain the existing private helper during the tooling migration
 	private async getGuardianTimetablePayload(
 		session: WebUntisSession,
 		token: string,
