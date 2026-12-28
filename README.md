@@ -254,6 +254,11 @@ and include only relevant, non-sensitive log messages when asking for help.
 </a>
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- (@Voodoo2man) Migrated development tooling to the shared ioBroker Oxlint/Oxfmt configuration and TypeScript 7.
+
 ### 0.5.0 (2026-12-22)
 
 - (Voodoo2man) Added responsive layouts to all WebUntis admin configuration fields.
