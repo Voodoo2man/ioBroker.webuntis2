@@ -276,7 +276,7 @@ describe("WebUntis messages", () => {
 			if (url.includes("/api/token/new")) {
 				return new Response("token");
 			}
-			expect((init?.headers as Record<string, string>).Authorization).to.contain("Bearer");
+			expect((init?.headers as Record<string, string> | undefined)?.Authorization).to.contain("Bearer");
 			return new Response(JSON.stringify(payload));
 		});
 		expect(await client.getHomeworks(session, 20260831, 20270731)).to.deep.equal([
@@ -354,7 +354,7 @@ describe("WebUntis messages", () => {
 				return new Response("token");
 			}
 			requestUrl = url;
-			expect((init?.headers as Record<string, string>).Authorization).to.contain("Bearer");
+			expect((init?.headers as Record<string, string> | undefined)?.Authorization).to.contain("Bearer");
 			return new Response(JSON.stringify(absencePayload));
 		});
 		expect(await client.getAbsences(session, 41, 20260901, 20260930)).to.deep.equal({

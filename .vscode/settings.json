@@ -1,8 +1,6 @@
 {
-  "typescript.tsdk": "node_modules/typescript/lib",
-  "eslint.enable": true,
   "editor.formatOnSave": true,
-  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "editor.defaultFormatter": "oxc.oxc-vscode",
   "[typescript]": {
     "editor.codeActionsOnSave": {
       "source.organizeImports": "explicit"
@@ -10,7 +8,9 @@
   },
   "json.schemas": [
     {
-      "fileMatch": ["io-package.json"],
+      "fileMatch": [
+        "io-package.json"
+      ],
       "url": "https://raw.githubusercontent.com/ioBroker/ioBroker.js-controller/master/schemas/io-package.json"
     },
     {
